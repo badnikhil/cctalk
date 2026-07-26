@@ -1,0 +1,29 @@
+# --- build / deps ---
+node_modules/
+dist/
+*.tsbuildinfo
+
+# --- credentials & sessions (NEVER commit) ---
+.auth/
+auth_info*/
+.env*
+
+# --- logs & runtime state ---
+*.log
+*.jsonl
+state.json
+state.json.corrupt-*
+
+# --- agent knowledge base: local only, never staged ---
+agent-docs/
+
+# --- real config: holds phone numbers ---
+config/cctalk.config.jsonc
+config/*.local.jsonc
+!config/cctalk.config.example.jsonc
+
+# --- editor / OS ---
+.DS_Store
+*.swp
+.idea/
+.vscode/
