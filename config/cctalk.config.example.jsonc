@@ -1,0 +1,345 @@
+// cctalk configuration — copy to config/cctalk.config.jsonc and edit.
+//
+//   cp config/cctalk.config.example.jsonc config/cctalk.config.jsonc
+//
+// The real file is gitignored because it contains phone numbers.
+// JSONC: // and /* */ comments and trailing commas are allowed.
+// Every value below is validated at STARTUP — a bad value stops the daemon
+// before it ever reads a message, never mid-conversation.
+//
+// Search order when no --config is given:
+//   1. $CCTALK_CONFIG
+//   2. ./config/cctalk.config.jsonc
+//   3. ./cctalk.config.jsonc
+//   4. ~/.cctalk/cctalk.config.jsonc
+{
+  // ---------------------------------------------------------------------
+  // channels — one block per chat platform. The key must match a channel
+  // registered in src/channels/index.ts, or startup fails with that message.
+  // Channel-specific keys are allowed here and validated by the channel itself.
+  // ---------------------------------------------------------------------
+  "channels": {
+    "whatsapp": {
+      // Set false to keep the block but not connect.
+      "enabled": true,
+
+      // Where the channel stores its login/session material. "~" is expanded.
+      // Treat this directory like a password: it IS your logged-in session.
+      // Anyone who copies it can read and send as you, with no second factor.
+      // Defaults to <CCTALK_HOME>/auth/whatsapp when omitted.
+      "authDir": "~/.cctalk/auth/whatsapp",
+
+      // Chunk size handed to the formatter. WhatsApp's protocol limit is 65536,
+      // but a wall of text that size is unreadable on a phone AND bot-shaped.
+      "maxMessageLength": 4096,
+
+      // Send blue ticks for messages the bridge acts on.
+      "markRead": true,
+
+      // Mark the account "online" while connected. Default false on purpose:
+      // going online makes WhatsApp stop pushing notifications to your phone.
+      "markOnlineOnConnect": false,
+
+      // Ask the phone for the full message history when pairing. Default false:
+      // the bridge only answers live messages.
+      "syncFullHistory": false,
+
+      // How often to re-send the "typing..." indicator while the agent thinks.
+      // WhatsApp expires it after ~10s, so this must stay under that.
+      "typingRefreshMs": 8000,
+
+      // Name shown in WhatsApp -> Settings -> Linked Devices.
+      "deviceName": "Chrome",
+
+      // Answer messages you write in your OWN "Message yourself" chat.
+      // This is the primary way to use cctalk: open WhatsApp, tap your own
+      // chat, ask a question about your projects, get an answer. Those
+      // messages are fromMe, so with this off the bridge ignores you entirely.
+      // Default true. See ADR-029 for the anti-loop defences.
+      //
+      // Messages you send to ANYONE ELSE are ignored UNLESS they carry the
+      // mention trigger — see the "mention" block below. Turn that off with
+      // "mention": { "enabled": false } if you only ever want the self-chat.
+      "selfChat": true,
+
+      // Circuit breaker for the self-chat. Your own chat is the one place the
+      // bridge could answer itself forever (its reply is fromMe in the same
+      // chat), so it refuses to send more than this many messages there per
+      // window, logs at error level, and resumes once the window clears.
+      // Counts chunks, not turns: one gigantic answer split into more pieces
+      // than this will be cut short. That is deliberate — a truncated answer
+      // is recoverable, a reply loop on your real number is not.
+      "selfChatMaxRepliesPerWindow": 5,
+      "selfChatWindowMs": 60000,
+
+      // Reconnect backoff. 401 loggedOut / 403 forbidden / 440 connectionReplaced
+      // never reconnect at all, whatever these say.
+      "reconnect": {
+        "baseDelayMs": 2000,
+        "maxDelayMs": 120000,
+        "maxAttempts": 12
+      }
+    }
+    // "telegram": { "enabled": false, "authDir": "~/.cctalk/auth/telegram" }
+  },
+
+  // ---------------------------------------------------------------------
+  // agent — which AgentRunner answers questions, and how it is bounded.
+  // ---------------------------------------------------------------------
+  "agent": {
+    // Registry key of the runner. "claude-cli" spawns the real `claude` binary.
+    "runner": "claude-cli",
+    // Absolute path to the binary. A bare name is resolved through $PATH.
+    "binary": "/home/nikhil/.local/bin/claude",
+    // Model alias passed to the runner ("sonnet", "opus", "haiku", ...).
+    "model": "sonnet",
+    // Hard wall-clock limit for one question, in milliseconds.
+    "timeoutMs": 180000,
+    // Max simultaneous agent runs across ALL conversations.
+    "maxConcurrent": 2
+  },
+
+  // ---------------------------------------------------------------------
+  // defaults — applied to every contact; individual contacts may override
+  // policy, denyGlobs and rateLimit.
+  // ---------------------------------------------------------------------
+  "defaults": {
+    // Permission policy preset the runner enforces, for any contact whose role
+    // is not named in "policyByRole" below and who has no "policy" of their own.
+    // This is the floor, and leaving it alone is the safe choice.
+    //
+    //   "readonly" — the agent may read and search inside that contact's roots
+    //                and nothing else, ever. No shell, no writes, no network.
+    //   "full"     — see the block below. Read it before you type it.
+    "policy": "readonly",
+
+    // ---------------------------------------------------------------
+    // Permission policy per role. OPTIONAL — omit the whole block and
+    // EVERY role gets "policy" above, which is "readonly".
+    //
+    //     >>> READ THIS BEFORE GIVING ANYONE "full" <<<
+    //
+    // "full" is ordinary Claude Code. It grants:
+    //
+    //     Bash            — arbitrary shell commands, as your user account
+    //     Write / Edit    — changing and creating files
+    //     NotebookEdit    — the same for notebooks
+    //     WebSearch       — searching the web
+    //     WebFetch        — fetching URLs
+    //
+    // …in addition to everything "readonly" allows.
+    //
+    // What that means in one sentence: ANY MESSAGE FROM THAT CONTACT CAN RUN
+    // ANY COMMAND ON THIS MACHINE, as you, from their phone. A contact with
+    // "full" is not "someone who can ask about your code" — they have a shell.
+    //
+    // And "roots" stops being a boundary for them. With a shell available,
+    // `cat`, a redirect or any interpreter reaches a file without the path ever
+    // appearing where the permission guard can see it. "roots" is where the
+    // agent starts, not where it is confined.
+    //
+    // What "full" does NOT change: the deny globs below. `.env`, keys, PEMs,
+    // `id_rsa*`, `credentials*` and the credential directories (~/.ssh, ~/.aws,
+    // ~/.gnupg, ~/.claude, ~/.config) stay blocked under every policy for
+    // Read/Write/Edit, and a shell command that plainly names one is refused
+    // too — best effort, on that last part, and only best effort.
+    //
+    // Recommendation: "full" for "owner" and nothing else. If you would not
+    // hand this person your unlocked laptop, do not give them "full".
+    //
+    // "policyByRole": {
+    //   "owner": "full",
+    //   "trusted": "readonly",
+    //   "limited": "readonly"
+    // },
+    //
+    // A per-contact "policy" (see contacts below) beats this block for that one
+    // person, in either direction.
+    // ---------------------------------------------------------------
+
+    // Paths the agent must never read, even inside an allowed root.
+    // Enforced under EVERY policy, "full" included.
+    "denyGlobs": ["**/.env*", "**/*.key", "**/*.pem", "**/id_rsa*", "**/.git/config"],
+
+    // Per-contact throttle. Minute window is a fixed 60s bucket; day window
+    // resets at local midnight.
+    "rateLimit": {
+      "perMinute": 4,
+      "perDay": 100
+    },
+
+    // Do-not-disturb window in LOCAL time. Wrapping past midnight is allowed
+    // (e.g. startHour 23, endHour 7). Messages arriving inside it are not
+    // answered.
+    "quietHours": {
+      "enabled": false,
+      "startHour": 1,
+      "endHour": 7
+    }
+
+    // Optional ceilings passed to the runner. Omit for no limit.
+    // "maxTurns": 12,
+    // "maxBudgetUsd": 0.5
+  },
+
+  // ---------------------------------------------------------------------
+  // session — how many Claude sessions the daemon keeps. Optional; omitting
+  // the whole block gives you "per-chat", which is the original behaviour.
+  // ---------------------------------------------------------------------
+  "session": {
+    // "per-chat" (default) — one session per chat, keyed <channel>:<chat id>.
+    //     Each contact gets their own transcript and their own roots. This is
+    //     the isolating option; leave it alone unless you want the other one.
+    //
+    // "global" — ONE session shared by every chat belonging to a contact with
+    //     "role": "owner". This is what makes "what's been asked lately?"
+    //     answerable across your own chats, and it is a deliberate trade:
+    //
+    //     >>> READ THIS BEFORE SETTING "global" <<<
+    //
+    //     1. IT IS OWNER-ONLY. A contact who is not an "owner" gets their own
+    //        per-chat session in this mode, exactly as in "per-chat" — their
+    //        own `claude` child, their own `roots`, their own policy. So
+    //        narrowing a non-owner's `roots` DOES isolate them, and they can
+    //        never read what you asked. (This changed in ADR-036; before that,
+    //        "global" shared one session with everybody.)
+    //
+    //     2. EVERY OWNER SEES EVERY OWNER ROOT. The owners share one `claude`
+    //        child, and the permission guard's list of readable directories is
+    //        fixed in that child's environment when it spawns — it cannot be
+    //        re-scoped per message. The owners' effective roots are therefore
+    //        the UNION of all enabled owners' `roots`. The daemon logs a
+    //        warning at startup naming every owner the union widened, and every
+    //        non-owner it left alone. With one owner, this is a no-op.
+    //
+    //     3. EVERY OWNER SEES EVERY OWNER'S QUESTIONS. Any owner can ask what
+    //        any other owner asked, and get an answer. That is the feature.
+    //
+    //     4. /new RESETS IT FOR EVERY OWNER CHAT, not just the one it was sent
+    //        from. The reply says so. A non-owner's /new clears only their own.
+    //
+    //     5. All owner chats are answered strictly one at a time (required:
+    //        two processes on one session id corrupt the transcript). A long
+    //        answer in one of your chats makes the next one wait. Non-owners
+    //        have their own lanes and run in parallel, bounded by
+    //        agent.maxConcurrent.
+    //
+    //     Each turn reaches Claude prefixed with a speaker label the bridge
+    //     adds — `⟦Nikhil · owner · WhatsApp⟧ ...` — so it knows who is
+    //     talking. Those two delimiters (U+27E6/U+27E7) are stripped from
+    //     anything you type, so nobody can forge someone else's label. Your
+    //     ordinary square brackets are left alone: arr[0] stays arr[0].
+    //
+    //     See ADR-030 for the full reasoning.
+    "scope": "per-chat",
+
+    // Working directory of the one global session. Only used when scope is
+    // "global". Defaults to the first root of the first "owner" contact;
+    // startup fails with a clear message if that cannot be resolved.
+    // "cwd": "/home/you/projects",
+
+    // Create the shared session while the daemon boots instead of on the first
+    // message, so the first question does not wait for session setup. Only
+    // used when scope is "global". Costs one tiny agent turn at startup, and
+    // failing is harmless — the first message just creates the session itself.
+    "startAtBoot": true
+  },
+
+  // ---------------------------------------------------------------------
+  // mention — the "@claude" trigger. Optional; omitting the block gives you
+  // the defaults below.
+  // ---------------------------------------------------------------------
+  "mention": {
+    // With this on, YOU can type "@claude <question>" in ANY chat — a DM with
+    // a friend, a group, anywhere — and the answer lands in that same chat.
+    //
+    //   >>> EVERYONE IN THAT CHAT SEES THE ANSWER. <<<
+    //
+    // That is the point (you asked where the conversation was), but it is worth
+    // saying out loud: an answer in a group is a group message.
+    //
+    // The rules, in full:
+    //
+    //   your own "Message yourself" chat  -> no trigger needed
+    //   any other DM, any group           -> "@claude" AND you must be "owner"
+    //   someone else DMing the bridge     -> no trigger needed (unchanged)
+    //
+    // OWNER-ONLY IS A HARD GATE. If anyone else — including an allowlisted
+    // "trusted" contact — types @claude in a group, they get nothing at all:
+    // no reply, no agent run, no acknowledgement. Being on the allowlist does
+    // not grant the trigger; only "role": "owner" does.
+    //
+    // The group rule cuts both ways: with this on, an allowlisted contact
+    // talking in a group is IGNORED unless you trigger. Set enabled:false to go
+    // back to answering any allowlisted contact anywhere, and to dropping every
+    // message you send to anyone else.
+    "enabled": true,
+
+    // Matched case-insensitively, anywhere in the message, and removed before
+    // Claude sees it — "@claude what does the router do?" arrives as "what does
+    // the router do?". Must be a single token with no spaces. It will not match
+    // inside a longer word, so "@claudette" is not a trigger.
+    "trigger": "@claude"
+  },
+
+  // ---------------------------------------------------------------------
+  // safety — makes the account behave like a human and caps total volume.
+  // ---------------------------------------------------------------------
+  "safety": {
+    // Random delay before the first chunk of a reply, in ms.
+    "minReplyDelayMs": 2000,
+    "maxReplyDelayMs": 6000,
+    // Random delay between chunks of a long reply, in ms.
+    "minChunkDelayMs": 1500,
+    "maxChunkDelayMs": 4000,
+    // Absolute ceiling on replies per day across every contact and channel.
+    "globalDailyCap": 300
+  },
+
+  // ---------------------------------------------------------------------
+  // contacts — THE ALLOWLIST. Default deny: anyone not listed here is ignored
+  // silently (no reply at all, so the number does not advertise a bot).
+  //
+  // You can also add numbers from chat with "/allow <number> [role]" (plus
+  // "/deny" and "/who"), all owner-only. Those go in ~/.cctalk/allowlist.json
+  // so this hand-written file keeps its comments, and take effect immediately
+  // with no restart. THIS FILE ALWAYS WINS: /deny refuses to remove anything
+  // listed here, and a runtime entry can never override one. A contact added
+  // from chat gets the owner's roots — to give someone less, write them here.
+  // ---------------------------------------------------------------------
+  "contacts": [
+    {
+      // "<channel>:<channel-native id>". Must match InboundMessage.senderId.
+      // For WhatsApp this is the number in international form, no + and no
+      // spaces. Replace the placeholder with your real number.
+      "id": "whatsapp:919XXXXXXXXX",
+
+      // Human label; shows up in logs and the audit trail.
+      "name": "Nikhil",
+
+      // "owner" | "trusted" | "limited". Interpreted by the core policy layer.
+      "role": "owner",
+
+      // Project directories this contact may ask about. Absolute, "~" allowed.
+      // The FIRST root is the agent's working directory.
+      //
+      // Two things weaken this, both explained above:
+      //  - under session.scope "global", every OWNER gets the union of all
+      //    owners' lists (non-owners keep their own) — see the session block;
+      //  - under policy "full", the contact has a shell, so `roots` is where
+      //    the agent starts rather than where it is confined — see defaults.
+      "roots": ["/home/nikhil/Desktop"],
+
+      // Optional. Set false to mute this contact without deleting the entry.
+      "enabled": true
+
+      // Optional per-contact overrides of "defaults". A "policy" here is
+      // AUTHORITATIVE: it beats defaults.policyByRole for this person, both to
+      // widen and to narrow.
+      // "policy": "readonly",
+      // "denyGlobs": ["**/secrets/**"],
+      // "rateLimit": { "perMinute": 2, "perDay": 30 },
+      // "notes": "why this contact exists"
+    }
+  ]
+}
